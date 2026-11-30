@@ -13,6 +13,7 @@ it("分區呈現完整路徑、照片摘要及來源確認，焦點從取消開�
   expect(screen.getByText(plan.old_path)).toBeInTheDocument();
   expect(screen.getByText(plan.new_path)).toBeInTheDocument();
   expect(screen.getByText(/新增 1 張、移除 2 張/)).toBeInTheDocument();
+  expect(screen.getByText(/儲存成功後不保留更換前的照片；原始來源照片不受影響/)).toBeInTheDocument();
   expect(screen.getByText(/並非原始來源照片目錄/)).toBeInTheDocument();
   const cancel = screen.getByRole("button", { name: "取消" });
   const confirm = screen.getByRole("button", { name: "確認儲存" });

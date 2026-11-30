@@ -88,7 +88,7 @@ def edit_detail(database: Path, case_id: str, fallback_root: Path) -> dict:
     with closing(connect(database)) as connection:
         case, root, folder, token = _snapshot(connection, case_id, fallback_root)
     details = get_case(database, case_id)
-    return {
+    result = {
         **details,
         "storage_root": str(root),
         "name_with_sequence": bool(details["photos"]) and all(
@@ -99,6 +99,26 @@ def edit_detail(database: Path, case_id: str, fallback_root: Path) -> dict:
         "naming": _naming(case, folder),
         "requires_managed_confirmation": not bool(case["app_managed"]),
     }
+    if any(_pending_photo_edits(database, case_id)):
+        result["edit_warning"] = "上次照片作業仍有暫存待清理，請關閉占用檔案後重新啟動再試"
+    return result
+
+
+def _pending_photo_edits(database: Path, case_id: str):
+    for path in (database.parent / "case-edits").glob("*.json"):
+        try:
+            job = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError:
+            continue
+        if job.get("kind") == "photos" and job.get("case_id") == case_id:
+            yield path, job
+
+
+def _finish_pending_photo_edits(connection, database: Path, case_id: str) -> None:
+    from .workspace_edit import recover_photo_edit
+    for path, job in _pending_photo_edits(database, case_id):
+        if warning := recover_photo_edit(connection, path, job):
+            raise EditConflict(warning)
 
 
 def _plan(connection, case_id: str, change: CaseEdit, fallback_root: Path) -> tuple:
@@ -248,6 +268,7 @@ def update_case(database: Path, case_id: str, change: CaseEdit, fallback_root: P
     with closing(connect(database)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
+            _finish_pending_photo_edits(connection, database, case_id)
             case, root, old, new, naming = _plan(connection, case_id, change, fallback_root)
             if new != old and not case["app_managed"] and not change.confirm_managed:
                 raise EditConflict("請確認這是整理後的案件資料夾，非原始來源照片目錄")

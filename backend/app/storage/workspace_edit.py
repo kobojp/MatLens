@@ -1,14 +1,14 @@
 """Copy-on-write photo changes for the existing-case workspace.
 
-Original case files remain in a hidden history directory. A durable journal and
-SQLite revision distinguish interrupted exchanges, including unchanged folder names.
+Original case files remain until SQLite commits, then journaled cleanup removes them.
+SQLite revisions distinguish interrupted exchanges, including unchanged folder names.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
+import logging
 import re
 import shutil
 import sqlite3
@@ -25,6 +25,7 @@ from .editing import (
     EditConflict,
     _checked_folder,
     _files,
+    _finish_pending_photo_edits,
     _plan,
     _snapshot,
     _write_case,
@@ -33,7 +34,12 @@ from .editing import (
 )
 from .errors import DuplicatePhotoError, StorageError
 from .naming import stored_names
+from .photo_cleanup import directories, remove_working_files, write_photo_journal
 from .records import insert_photo_row
+from .workdirs import remove_empty_work_directory, work_directory
+
+logger = logging.getLogger(__name__)
+CLEANUP_WARNING = "案件已儲存，暫存清理未完成；請關閉占用檔案後重新啟動再試"
 
 
 def photo_change_plan(connection, case_id: str, change: CaseEdit) -> dict:
@@ -68,6 +74,8 @@ def _photo_journal(
     archive: Path,
     stage: Path,
     revision: str,
+    *,
+    cleanup: bool = False,
 ) -> Path:
     directory = database.parent / "case-edits"
     directory.mkdir(exist_ok=True)
@@ -89,16 +97,14 @@ def _photo_journal(
         "before_files": _files(old),
         "after_files": _files(stage),
     }
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("x", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False)
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(path)
+    if cleanup:
+        payload.update(cleanup=True, phase="preparing", before_dirs=directories(old),
+                       after_dirs=directories(stage))
+    write_photo_journal(path, payload)
     return path
 
 
-def recover_photo_edit(connection, path: Path, job: dict) -> None:
+def recover_photo_edit(connection, path: Path, job: dict) -> str | None:
     root = Path(job["root"])
     paths = {
         key: _checked_folder(root, Path(job[key]).relative_to(root).as_posix(), must_exist=False)
@@ -107,6 +113,11 @@ def recover_photo_edit(connection, path: Path, job: dict) -> None:
     old, new, archive, stage = (paths[key] for key in ["old", "new", "archive", "stage"])
     if archive.parent != root / ".matlens-history" or stage.parent != root / ".staging":
         raise StorageError("照片恢復路徑不正確，請保留更正紀錄")
+    if job.get("cleanup") and (
+        archive.name != job["revision"] or stage.name != job["revision"]
+        or path.stem != job["revision"]
+    ):
+        raise StorageError("照片清理作業識別不一致，請保留紀錄")
     row = connection.execute(
         "SELECT storage_root,folder_path,edit_revision FROM cases WHERE id=?", (job["case_id"],)
     ).fetchone()
@@ -115,6 +126,7 @@ def recover_photo_edit(connection, path: Path, job: dict) -> None:
     if row["edit_revision"] == job["revision"]:
         if root / row["folder_path"] != new or not new.is_dir():
             raise StorageError("已儲存案件的照片路徑不確定，請保留紀錄")
+        committed = True
     elif row["edit_revision"] == job["old_revision"] and root / row["folder_path"] == old:
         if archive.exists():
             if _files(archive) != job["before_files"]:
@@ -132,13 +144,35 @@ def recover_photo_edit(connection, path: Path, job: dict) -> None:
             archive.rename(old)
         elif not old.is_dir() or _files(old) != job["before_files"]:
             raise StorageError("原案件內容不確定，請保留照片更正紀錄")
+        committed = False
     else:
         raise StorageError("案件已被其他作業更正，不能自動回復")
-    path.unlink()
+    if job.get("cleanup"):
+        try:
+            if committed and _files(new) != job["after_files"]:
+                raise StorageError("已儲存案件內容已變更，停止清理")
+            phase = "cleanup_committed" if committed else "cleanup_rolled_back"
+            if job["phase"] != phase:
+                if committed and archive.exists() and _files(archive) != job["before_files"]:
+                    raise StorageError("舊案內容已變更，停止清理")
+                job["phase"] = phase
+                write_photo_journal(path, job)
+            remove_working_files(root, archive, job["before_files"], job["before_dirs"])
+            remove_working_files(root, stage, job["after_files"], job["after_dirs"])
+            for folder in [stage.parent, archive.parent]:
+                remove_empty_work_directory(folder)
+            path.unlink()
+        except (OSError, StorageError) as error:
+            logger.warning("照片作業清理未完成 %s：%s", path.name, error)
+            return CLEANUP_WARNING if committed else "案件已恢復，暫存清理未完成；請保留作業紀錄"
+    else:
+        path.unlink()
+    return None
 
 
 def _prepare_photos(
-    connection, case_id: str, change: CaseEdit, old: Path, stage: Path, uploaded: list[dict]
+    connection, case_id: str, change: CaseEdit, old: Path, stage: Path, uploaded: list[dict],
+    owned: set[str],
 ) -> list[dict]:
     existing = {
         row["id"]: dict(row)
@@ -159,6 +193,9 @@ def _prepare_photos(
             target.mkdir(parents=True, exist_ok=True)
         elif file.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                raise StorageError("暫存已有其他檔案，不會覆蓋")
+            owned.add(relative.as_posix())
             shutil.copy2(file, target)
     items = []
     for photo in change.photos or []:
@@ -195,6 +232,7 @@ def _prepare_photos(
         target = stage / name
         if target.exists():
             raise StorageError("照片新名稱與資料夾既有檔案衝突，不會覆蓋")
+        owned.add(name)
         shutil.copy2(item["source"], target)
         item["stored_name"] = name
     return items
@@ -211,10 +249,14 @@ async def save_workspace(
         result = update_case(database, case_id, change, fallback_root)
         return {**result, **edit_detail(database, case_id, fallback_root)}
     journal = None
+    job = None
+    stage = archive = None
+    owned: set[str] = set()
     with closing(connect(database)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("SAVEPOINT workspace_save")
         try:
+            _finish_pending_photo_edits(connection, database, case_id)
             case, root, old, new, naming = _plan(connection, case_id, change, fallback_root)
             if not case["app_managed"] and not change.confirm_managed:
                 raise EditConflict("請確認這是整理後的案件資料夾，非原始來源照片目錄")
@@ -222,13 +264,20 @@ async def save_workspace(
             revision = uuid.uuid4().hex
             stage = _checked_folder(root, ".staging/" + revision, must_exist=False)
             archive = _checked_folder(root, ".matlens-history/" + revision, must_exist=False)
-            stage.mkdir(parents=True)
-            archive.parent.mkdir(exist_ok=True)
+            work_directory(root, ".staging")
+            work_directory(root, ".matlens-history")
+            stage.mkdir()
+            journal = _photo_journal(
+                database, case_id, root, old, new, archive, stage, revision, cleanup=True
+            )
+            job = json.loads(journal.read_text("utf-8"))
             incoming = []
             for index, upload in enumerate(uploads):
                 temporary = stage / f".upload-{index}.bin"
+                owned.add(temporary.name)
                 digest, size, width, height, extension = await _save_upload(upload, temporary)
                 source = temporary.with_suffix(extension)
+                owned.add(source.name)
                 temporary.rename(source)
                 incoming.append(
                     dict(
@@ -241,7 +290,7 @@ async def save_workspace(
                         original_name=upload.filename or "photo",
                     )
                 )
-            items = _prepare_photos(connection, case_id, change, old, stage, incoming)
+            items = _prepare_photos(connection, case_id, change, old, stage, incoming, owned)
             for item in incoming:
                 item["source"].unlink()  # Exact temporary files owned by this job.
             backups = database.parent / "backups"
@@ -255,7 +304,14 @@ async def save_workspace(
                 source.backup(backup)
             if _snapshot(connection, case_id, fallback_root)[3] != change.token:
                 raise EditConflict("準備期間案件內容已變更，請重新載入")
-            journal = _photo_journal(database, case_id, root, old, new, archive, stage, revision)
+            staged = _files(stage)
+            staged_dirs = directories(stage)
+            if not {item[0] for item in staged} <= owned or not set(staged_dirs) <= set(
+                job["before_dirs"]
+            ):
+                raise EditConflict("暫存出現未登錄內容，停止儲存並保留作業紀錄")
+            job.update(phase="exchange", after_files=staged, after_dirs=staged_dirs)
+            write_photo_journal(journal, job)
             if new != old and new.exists():
                 raise EditConflict("新資料夾已存在，不能覆蓋")
             old.rename(archive)
@@ -288,18 +344,41 @@ async def save_workspace(
             else:
                 connection.execute("BEGIN IMMEDIATE")
             try:
-                if journal:
-                    recover_photo_edit(connection, journal, json.loads(journal.read_text("utf-8")))
+                if journal and job:
+                    if job["phase"] == "preparing":
+                        staged = _files(stage)
+                        if (
+                            {item[0] for item in staged} <= owned
+                            and set(directories(stage)) <= set(job["before_dirs"])
+                        ):
+                            job.update(after_files=staged, after_dirs=directories(stage))
+                            write_photo_journal(journal, job)
+                    recover_photo_edit(connection, journal, job)
+                elif stage is not None:
+                    # No uploads begin before the journal exists. Remove only empty paths.
+                    try:
+                        folders = [stage, stage.parent]
+                        if archive is not None:
+                            folders.append(archive.parent)
+                        for folder in folders:
+                            _checked_folder(root, folder.relative_to(root).as_posix(),
+                                            must_exist=False)
+                            remove_empty_work_directory(folder)
+                    except (OSError, StorageError) as error:
+                        logger.warning("初始工作目錄清理未完成：%s", error)
             finally:
                 connection.rollback()
             raise
+        # Keep a write lock throughout cleanup, excluding other edits and startup recovery.
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            warning = recover_photo_edit(connection, journal, job) if journal.exists() else None
+        except (OSError, StorageError) as error:
+            logger.warning("已提交照片作業待確認 %s：%s", journal.name, error)
+            warning = CLEANUP_WARNING
+        finally:
+            connection.rollback()
     result = edit_detail(database, case_id, fallback_root)
-    result["photo_backup"] = str(archive)
-    try:
-        if journal:
-            journal.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        result["edit_warning"] = "已儲存；照片更正紀錄待下次啟動確認，請保留 case-edits 目錄"
+    if warning:
+        result["edit_warning"] = warning
     return result

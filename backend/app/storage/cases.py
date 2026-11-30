@@ -18,6 +18,7 @@ from .errors import DuplicatePhotoError, StorageError
 from .naming import stored_names as build_stored_names
 from .paths import resolve_free_destination, resolve_storage_destination, sanitize_component
 from .records import insert_case_row, insert_photo_row
+from .workdirs import work_directory
 
 
 def completeness(roles: list[str]) -> dict[str, object]:
@@ -136,8 +137,7 @@ async def create_case(
         destination = resolve_storage_destination(
             photo_root, storage_month, storage_subfolder
         )
-    staging_root = photo_root / ".staging"
-    staging_root.mkdir(exist_ok=True)
+    staging_root = work_directory(photo_root, ".staging")
     staging_dir = staging_root / str(uuid.uuid4())
     staging_dir.mkdir()
     staged: list[dict[str, object]] = []

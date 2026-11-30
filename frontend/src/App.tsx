@@ -441,6 +441,7 @@ export default function App() {
       if (request !== editRequest.current) return;
       if (editing) releasePhotos(photos);
       applyEditedCase(payload);
+      if (payload.edit_warning) setNotice(payload.edit_warning);
       if (collapsed) ui.update({ panel_collapsed: false });
       requestAnimationFrame(() => document.querySelector(".workspace-edit-banner")?.scrollIntoView?.({ block: "start", behavior: "smooth" }));
     } catch (cause) {
@@ -490,7 +491,7 @@ export default function App() {
       const payload = await response.json();
       if (!response.ok) throw new Error(errorText(payload));
       releasePhotos(photos); applyEditedCase(payload);
-      setNotice(payload.edit_warning || `案件更正已儲存。${payload.photo_backup ? "原照片已保留備份。" : ""}資料夾：${payload.folder_path}`);
+      setNotice(payload.edit_warning || `案件更正已儲存。資料夾：${payload.folder_path}`);
       await loadCases();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "案件更正儲存失敗。"); }
     finally {

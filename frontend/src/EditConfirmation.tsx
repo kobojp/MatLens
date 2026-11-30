@@ -50,7 +50,7 @@ export default function EditConfirmation({ plan, onChoose, returnFocus }: {
         {!plan.rename && <p className="edit-confirm-hint">資料夾位置不變，僅儲存本次更正內容。</p>}
         {plan.photos_changed && <section className="edit-confirm-photos" aria-label="照片變動">
           <strong>照片變動</strong><p>新增 {plan.added} 張、移除 {plan.removed} 張</p>
-          <p>角色與順序依畫面保存；變更前的原案照片會保留備份。</p>
+          <p>角色與順序依畫面保存。儲存成功後不保留更換前的照片；原始來源照片不受影響。</p>
         </section>}
         {plan.requires_managed_confirmation && <p className="edit-confirm-warning">
           確認儲存即表示：這是整理後的案件資料夾，並非原始來源照片目錄。

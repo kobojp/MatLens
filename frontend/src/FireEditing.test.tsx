@@ -90,6 +90,7 @@ it.each(["classic", "right", "top"])("%s 配置編輯載入既有案件，以主
   fireEvent.click(screen.getByRole("button", { name: "儲存變更" }));
   await confirmEdit();
   await screen.findByText(/案件更正已儲存/);
+  expect(screen.queryByText(/原照片已保留備份/)).toBeNull();
   expect(screen.getByLabelText("定址碼")).toHaveValue("M3-02");
   await waitFor(() => expect(window.matlensDesktopState?.dirty).toBe(true));
   expect(window.confirm).not.toHaveBeenCalled();
@@ -262,6 +263,34 @@ it("取消編輯還原原新增草稿與照片，既有照片不是新增上傳�
   expect(screen.getByLabelText("備註")).toHaveValue("原草稿");
   expect(screen.getByRole("button", { name: "放大 draft.jpg" })).toBeInTheDocument();
   expect(revoke).not.toHaveBeenCalled();
+});
+
+it("儲存後清理失敗顯示已儲存提醒，重開編輯仍可看到待清理狀態", async () => {
+  const warning = "案件已儲存，暫存清理未完成；請關閉占用檔案後重新啟動再試";
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await original(input, init);
+    if (String(input).endsWith("/save")) {
+      const payload = await response.json();
+      caseData = { ...caseData, edit_warning: warning };
+      return { ok: true, json: async () => ({ ...payload, edit_warning: warning }) } as Response;
+    }
+    return response;
+  }));
+  const app = render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "編輯案件 M3-01" }));
+  await screen.findByRole("button", { name: "放大 source.jpg" });
+  fireEvent.change(screen.getByLabelText("source.jpg 的角色"), { target: { value: "完成" } });
+  fireEvent.click(screen.getByRole("button", { name: "儲存變更" }));
+  await confirmEdit();
+  await screen.findByText(warning);
+  expect(screen.getByLabelText("source.jpg 的角色")).toHaveValue("完成");
+  expect(window.matlensDesktopState?.dirty).toBe(false);
+  expect(screen.getByRole("button", { name: "取消編輯" })).toBeEnabled();
+  app.unmount(); render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "編輯案件 M3-01" }));
+  await screen.findByText(warning);
+  expect(screen.getByRole("button", { name: "放大 source.jpg" })).toBeInTheDocument();
 });
 
 it("確認視窗以 Esc 取消後草稿仍可接續，重複確認只送出一次", async () => {

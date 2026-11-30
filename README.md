@@ -4,11 +4,24 @@
 現場照片匯入後，記錄棟別、樓層、定址碼、材料與問題，再依一致的資料夾與檔名規則存到本機。
 照片與案件資料都不會上傳到雲端。
 
+## 文件導覽
+
+| 文件 | 用途 |
+| --- | --- |
+| [SPEC.md](SPEC.md) | 功能行為、資料規則與驗收標準，待實作需求另行標示 |
+| [TASKS.md](TASKS.md) | 開發待辦與完成進度 |
+| [ISSUES.md](ISSUES.md) | 已知問題、重現證據與驗收缺口 |
+| [NOTES.md](NOTES.md) | 設計決策、取捨與歷史背景 |
+| [docs/](docs/) | 實作規劃、版本驗證與維護說明 |
+| [AGENTS.md](AGENTS.md) | 代理工作流程、先讀規則與資料安全要求 |
+
 ## 下載與安裝
 
-到 [Releases](https://github.com/kobojp/MatLens/releases) 下載最新的 `MatLens-<版本>-win-x64.zip`，解壓縮後：
+到 [Releases](https://github.com/kobojp/MatLens/releases) 下載最新的
+`MatLens-Setup-<版本>-x64.exe`，執行後按「下一步」完成安裝。
+也可下載完整 `MatLens-<版本>-win-x64.zip`，解壓縮後：
 
-- 雙擊 `Install-MatLens.cmd`：安裝到使用者程式目錄，並建立桌面與開始選單捷徑（建議）。
+- 雙擊 `Install-MatLens.cmd`：安裝到使用者程式目錄，並建立桌面與開始選單捷徑。
 - 或直接執行 `MatLens/MatLens.exe`：免安裝，必須保留整個資料夾。
 
 不需要安裝 Python、uv 或 Node.js，但需要 Microsoft Edge WebView2 Runtime。
@@ -65,6 +78,10 @@
 ## 案件清單、掃描與同步
 
 案件清單支援搜尋、依棟別與材料篩選、分頁、檢視照片，以及開啟案件資料夾。
+
+可由清單載入案件編輯；0.5.8 起照片更換成功後不保留本次舊照片，暫存只供失敗復原使用。
+正常完成會移除空的工作目錄；舊版已累積的備份仍保留。
+範圍與驗證見 [T-020](TASKS.md#t-020p1更換照片後不保留舊照片並清理工作目錄)。
 
 「**掃描目前資料夾**」會讓資料庫與磁碟保持一致，並以**檔案內容（SHA-256）**辨識，不依賴檔名：
 
